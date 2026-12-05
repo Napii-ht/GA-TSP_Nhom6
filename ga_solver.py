@@ -1,23 +1,21 @@
-"""Khung GA cho TSP một AGV. Trạm 0 là điểm xuất phát và kết thúc.
+"""GA cho TSP một AGV. Trạm 0 là điểm xuất phát và kết thúc.
 
-Ba toán tử _select_parent, _order_crossover và _invert dành cho bước cài đặt
-tiếp theo. Có thể dùng generations=0 để kiểm tra dữ liệu bàn giao từ WOA.
-
-Ví dụ với khoảng cách Manhattan (mét) và lộ trình đi qua bốn kệ:
-
->>> distances = ((0, 2, 6, 4, 2), (2, 0, 4, 6, 4), (6, 4, 0, 2, 4),
-...              (4, 6, 2, 0, 2), (2, 4, 4, 2, 0))
->>> solver = GASolver(distances, GAConfig(population_size=2, tournament_size=2, generations=0))
->>> result = solver.solve([(1, 3, 2, 4), (1, 2, 3, 4)])
->>> result.best_route, result.best_distance
-((0, 1, 2, 3, 4, 0), 12)
+>>> solver = GASolver.from_coordinates([(0, 0), (0, 3), (4, 3), (4, 0)],
+...                                    GAConfig(seed=7))
+>>> result = solver.solve()
+>>> result.best_distance
+14.0
 """
 
 from dataclasses import dataclass
-from math import isfinite
+from itertools import accumulate
+from math import hypot, isfinite
 from operator import index
 from random import Random
-from typing import Optional, Sequence, Tuple
+from time import perf_counter
+from typing import Callable, Optional, Sequence, Tuple
+
+import numpy as np
 
 
 Chromosome = Tuple[int, ...]  # Chỉ chứa các trạm phục vụ, không chứa trạm 0.
@@ -33,6 +31,9 @@ class GAConfig:
     crossover_rate: float = 0.9
     mutation_rate: float = 0.1
     seed: Optional[int] = None
+    selection: str = "tournament"  # tournament | roulette
+    crossover: str = "ox"          # ox | pmx
+    mutation: str = "inversion"    # inversion | swap
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,16 @@ class GAResult:
     best_route: Tuple[int, ...]  # Chu trình đầy đủ (0, ..., 0).
     best_distance: float
     history: Tuple[float, ...]  # Phần tử 0 ứng với quần thể ban đầu.
+    runtime: float = 0.0
+
+    @property
+    def best_tour(self) -> np.ndarray:
+        """Hoán vị gồm trạm 0 đúng một lần theo giao ước của main.py."""
+        return np.array(self.best_route[:-1], dtype=int)
+
+    @property
+    def best_cost(self) -> float:
+        return self.best_distance
 
 
 class GASolver:
@@ -55,7 +66,9 @@ class GASolver:
             raise ValueError("Cần ma trận vuông gồm điểm xuất phát và ít nhất một kệ.")
         if any(not isfinite(d) or d < 0 for row in matrix for d in row):
             raise ValueError("Khoảng cách phải hữu hạn và không âm.")
-        if not 2 <= config.tournament_size <= config.population_size:
+        if config.population_size < 2:
+            raise ValueError("Quần thể cần ít nhất hai cá thể.")
+        if config.selection == "tournament" and not 2 <= config.tournament_size <= config.population_size:
             raise ValueError("Cỡ giải đấu phải từ 2 đến kích thước quần thể.")
         if config.generations < 0:
             raise ValueError("Số thế hệ phải không âm.")
@@ -64,6 +77,25 @@ class GASolver:
         self.distances = matrix
         self.stations = tuple(range(1, len(matrix)))
         self.config = config
+        if config.selection not in ("tournament", "roulette"):
+            raise ValueError("selection phải là tournament hoặc roulette.")
+        if config.crossover not in ("pmx", "ox") or config.mutation not in ("inversion", "swap"):
+            raise ValueError("Chọn crossover là pmx/ox và mutation là inversion/swap.")
+
+    @classmethod
+    def from_coordinates(cls, coordinates, config: GAConfig = GAConfig(), *, euc_2d=False):
+        """Tạo ma trận Euclid từ các cặp (x, y), tùy chọn làm tròn cạnh TSPLIB."""
+        points = [(float(x), float(y)) for x, y in coordinates]
+        matrix = []
+        for x, y in points:
+            row = [hypot(x - u, y - v) for u, v in points]
+            matrix.append([int(d + 0.5) for d in row] if euc_2d else row)
+        return cls(matrix, config)
+
+    @staticmethod
+    def fitness(cost: float) -> float:
+        """Điểm dùng cho vòng quay, xác định cả khi mọi kệ cùng tọa độ."""
+        return 1.0 / (1.0 + cost)
 
     def _distance(self, chromosome: Chromosome) -> float:
         route = (0,) + chromosome + (0,)
@@ -72,7 +104,7 @@ class GASolver:
     def _initial_population(
         self, seeds: Optional[Sequence[Sequence[int]]], rng: Random
     ) -> list[Chromosome]:
-        """Nhận các hoán vị WOA đã giải mã, bổ sung ngẫu nhiên đến đủ cỡ."""
+        """Giữ các hoán vị bàn giao, thêm một tuyến láng giềng gần nhất nếu còn chỗ."""
         # index() cũng nhận các kiểu số nguyên từ NumPy khi WOA giải mã hoán vị.
         try:
             population = [] if seeds is None else [
@@ -85,50 +117,105 @@ class GASolver:
         for route in population:
             if tuple(sorted(route)) != self.stations:
                 raise ValueError("Cá thể bàn giao phải là hoán vị của các trạm 1..n.")
+        if len(population) < self.config.population_size:
+            remaining = set(self.stations)
+            current = 0
+            greedy = []
+            while remaining:
+                current = min(remaining, key=lambda j: (self.distances[current][j], j))
+                greedy.append(current)
+                remaining.remove(current)
+            population.append(tuple(greedy))
         while len(population) < self.config.population_size:
             population.append(tuple(rng.sample(self.stations, len(self.stations))))
         return population
 
     def _select_parent(
-        self, population: Sequence[Chromosome], costs: Sequence[float], rng: Random
+        self, population: Sequence[Chromosome], costs: Sequence[float], rng: Random,
+        cumulative_weights=None
     ) -> Chromosome:
-        """Lấy k chỉ số khác nhau và trả về cá thể có chi phí nhỏ nhất trong nhóm."""
-        raise NotImplementedError("Cài đặt chọn lọc giải đấu.")
+        if cumulative_weights is not None:
+            return rng.choices(population, cum_weights=cumulative_weights, k=1)[0]
+        candidates = rng.sample(range(len(population)), self.config.tournament_size)
+        return population[min(candidates, key=costs.__getitem__)]
 
     def _order_crossover(
         self, first: Chromosome, second: Chromosome, rng: Random
     ) -> Chromosome:
         """OX tạo một con. Giữ đoạn của first, điền vòng theo thứ tự của second."""
-        raise NotImplementedError("Cài đặt lai ghép thứ tự OX.")
+        left, right = sorted(rng.sample(range(len(first)), 2))
+        end = right + 1
+        segment = first[left:end]
+        used = set(segment)
+        missing = [v for v in second[end:] + second[:end] if v not in used]
+        tail_size = len(first) - end
+        return tuple(missing[tail_size:]) + segment + tuple(missing[:tail_size])
+
+    def _pmx(self, first: Chromosome, second: Chromosome, rng: Random) -> Chromosome:
+        """Sao chép đoạn từ bố. Giải quyết xung đột ngoài đoạn bằng ánh xạ bố → mẹ."""
+        left, right = sorted(rng.sample(range(len(first)), 2))
+        end = right + 1
+        mapping = dict(zip(first[left:end], second[left:end]))
+        child = list(second)
+        for pos, value in enumerate(second):
+            if left <= pos < end:
+                child[pos] = first[pos]
+            else:
+                while value in mapping:
+                    value = mapping[value]
+                child[pos] = value
+        return tuple(child)
 
     def _invert(self, child: Chromosome, rng: Random) -> Chromosome:
         """Đảo đoạn giữa hai vị trí đã chọn, kể cả hai đầu, rồi trả về hoán vị mới."""
-        raise NotImplementedError("Cài đặt đột biến đảo đoạn.")
+        left, right = sorted(rng.sample(range(len(child)), 2))
+        return child[:left] + child[left:right + 1][::-1] + child[right + 1:]
+
+    def _swap(self, child: Chromosome, rng: Random) -> Chromosome:
+        i, j = rng.sample(range(len(child)), 2)
+        genes = list(child)
+        genes[i], genes[j] = genes[j], genes[i]
+        return tuple(genes)
 
     def solve(
-        self, initial_population: Optional[Sequence[Sequence[int]]] = None
+        self, initial_population: Optional[Sequence[Sequence[int]]] = None,
+        callback: Optional[Callable[[int, np.ndarray, float], None]] = None,
     ) -> GAResult:
         """Chạy GA độc lập hoặc tiếp nhận quần thể WOA qua initial_population."""
         cfg = self.config
+        start = perf_counter()
+        cross = self._order_crossover if cfg.crossover == "ox" else self._pmx
+        mutate = self._invert if cfg.mutation == "inversion" else self._swap
         rng = Random(cfg.seed)
         population = self._initial_population(initial_population, rng)
         costs = [self._distance(route) for route in population]
         best = min(range(len(costs)), key=costs.__getitem__)
         history = [costs[best]]
 
-        for _ in range(cfg.generations):
+        for generation in range(cfg.generations):
+            weights = None
+            if cfg.selection == "roulette":
+                weights = list(accumulate(self.fitness(cost) for cost in costs))
             next_population = [population[best]]  # Giữ nguyên một cá thể tinh hoa.
             while len(next_population) < cfg.population_size:
-                child = self._select_parent(population, costs, rng)
+                child = self._select_parent(population, costs, rng, weights)
                 if len(child) >= 2 and rng.random() < cfg.crossover_rate:
-                    partner = self._select_parent(population, costs, rng)
-                    child = self._order_crossover(child, partner, rng)
+                    partner = self._select_parent(population, costs, rng, weights)
+                    child = cross(child, partner, rng)
                 if len(child) >= 2 and rng.random() < cfg.mutation_rate:
-                    child = self._invert(child, rng)
+                    child = mutate(child, rng)
                 next_population.append(child)
             population = next_population
             costs = [self._distance(route) for route in population]
             best = min(range(len(costs)), key=costs.__getitem__)
             history.append(costs[best])
+            if callback is not None:
+                callback(generation, np.array((0,) + population[best]), costs[best])
 
-        return GAResult((0,) + population[best] + (0,), costs[best], tuple(history))
+        return GAResult((0,) + population[best] + (0,), costs[best], tuple(history),
+                        perf_counter() - start)
+
+
+def solve(dist, config=None, callback=None) -> GAResult:
+    """Điểm gọi từ main.py và GUI. dist là ma trận khoảng cách đã tính."""
+    return GASolver(dist, config or GAConfig()).solve(callback=callback)
