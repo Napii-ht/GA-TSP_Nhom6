@@ -1,6 +1,5 @@
 import math
 import numpy as np
-
 def read_tsplib(path):
     """Đọc file .tsp rồi trả về (toạ độ, ma trận khoảng cách)."""
     coords = []                 # danh sách (x, y) của từng thành phố
