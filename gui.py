@@ -214,6 +214,10 @@ class WarehouseForm:
         ax.scatter(*self.xy[0], marker="s", s=68, color="#ca671f", zorder=4, label="Trạm xuất phát")
         ax.legend(loc="upper right", fontsize=8)
         self.route_line, = ax.plot([], [], color=TEAL, lw=1.6)
+        self.ghost_lines = []
+        for _ in range(6):
+            line, = ax.plot([], [], color="#4a6fa5", alpha=0.14, lw=0.9, zorder=1)
+            self.ghost_lines.append(line)
         ax.margins(.10)
         self.cost_ax.clear()
         self.cost_ax.set_title("Hội tụ", loc="left", color=INK, fontweight="bold")
@@ -256,7 +260,7 @@ class WarehouseForm:
     def compute(self, solver, cfg, dist):
         # Chỉ luồng giao diện được phép gọi Tk hoặc Matplotlib.
         last_cost = None
-        def callback(i, tour, cost):
+        def callback(i, tour, cost,sample_tours=None):
             nonlocal last_cost
             # Nhường luồng định kỳ để TkAgg có thể vẽ khi GA chạy mã Python liên tục.
             if self.cancel.is_set() or (i % 10 == 0 and self.cancel.wait(.002)):
@@ -265,7 +269,10 @@ class WarehouseForm:
             if cost != last_cost:
                 route = np.array(tour, copy=True)
                 last_cost = cost
-            self.queue.put(("step", (i+1, float(cost), route)))
+            ghost_copy = None
+            if sample_tours:
+                ghost_copy = [np.array(t, copy=True) for t in sample_tours[:6]]
+            self.queue.put(("step", (i + 1, float(cost), route, ghost_copy)))
         try:
             result = solver(dist, cfg, callback)
             self.queue.put(("done", result))
@@ -282,6 +289,7 @@ class WarehouseForm:
         self.poll_id = None
         terminal = None
         last_route = None
+        last_ghost = None
         steps_before = len(self.xs)
         while True:
             try:
@@ -291,13 +299,22 @@ class WarehouseForm:
             if kind != "step":
                 terminal = (kind, payload)
                 break
-            i, cost, route = payload
+            i, cost, route, ghost_copy = payload
             self.xs.append(i)
             self.ys.append(cost)
             if route is not None:
                 last_route = route
+            if ghost_copy is not None:
+              last_ghost = ghost_copy
         if last_route is not None:
             self.show_route(last_route)
+        if last_ghost is not None:
+          for idx, line in enumerate(self.ghost_lines):
+              if idx < len(last_ghost):
+                  closed = np.append(last_ghost[idx], last_ghost[idx][0])
+                  line.set_data(*self.xy[closed].T)
+              else:
+                  line.set_data([], [])
         if terminal:
             kind, result = terminal
             if kind == "done":
