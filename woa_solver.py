@@ -111,7 +111,11 @@ def solve(dist, config=None, callback=None):
 
         lich_su.append(chi_phi_tot_nhat)
         if callback:
-            callback(vong_lap, khoa_thanh_lo_trinh(vi_tri_tot_nhat), chi_phi_tot_nhat)
+            danh_sach_mau = [khoa_thanh_lo_trinh(ca_voi) for ca_voi in ca_the_ca_voi[:6]]
+            try:
+                callback(vong_lap, khoa_thanh_lo_trinh(vi_tri_tot_nhat), chi_phi_tot_nhat, danh_sach_mau)
+            except TypeError:
+                callback(vong_lap, khoa_thanh_lo_trinh(vi_tri_tot_nhat), chi_phi_tot_nhat)
 
     lo_trinh_tot_nhat = khoa_thanh_lo_trinh(vi_tri_tot_nhat)
     thoi_gian_chay = time.perf_counter() - thoi_diem_bat_dau
