@@ -173,7 +173,11 @@ def solve(dist: np.ndarray, config: Optional[HybridConfig] = None,
             best_tour, best_cost = pop[k].copy(), float(pop_costs[k])
         history.append(best_cost)
         if callback:
-            callback(iteration, best_tour.copy(), best_cost)
+            sample_tours = [pop[idx].copy() for idx in range(min(6, len(pop)))]
+            try:
+                callback(iteration, best_tour.copy(), best_cost, sample_tours)
+            except TypeError:
+                callback(iteration, best_tour.copy(), best_cost)
         return bool(improved)
 
     # Pha 1: WOA
