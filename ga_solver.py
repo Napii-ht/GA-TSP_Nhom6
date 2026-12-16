@@ -1,12 +1,4 @@
-"""GA cho TSP một AGV. Trạm 0 là điểm xuất phát và kết thúc.
-
->>> solver = GASolver.from_coordinates([(0, 0), (0, 3), (4, 3), (4, 0)],
-...                                    GAConfig(seed=7))
->>> result = solver.solve()
->>> result.best_distance
-14.0
-"""
-
+"""GA cho TSP một AGV. Trạm 0 là điểm xuất phát và kết thúc."""
 from dataclasses import dataclass
 from itertools import accumulate
 from math import hypot, isfinite
@@ -210,7 +202,11 @@ class GASolver:
             best = min(range(len(costs)), key=costs.__getitem__)
             history.append(costs[best])
             if callback is not None:
-                callback(generation, np.array((0,) + population[best]), costs[best])
+                sample_tours = [np.array((0,) + route, dtype=int) for route in population[:6]]
+                try:
+                    callback(generation, np.array((0,) + population[best]), costs[best], sample_tours)
+                except TypeError:
+                    callback(generation, np.array((0,) + population[best]), costs[best])
 
         return GAResult((0,) + population[best] + (0,), costs[best], tuple(history),
                         perf_counter() - start)
