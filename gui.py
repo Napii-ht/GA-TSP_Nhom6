@@ -1,9 +1,9 @@
-"""Form điều phối một AGV. Khởi chạy bằng python main.py."""
 from __future__ import annotations
 
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
+from time import perf_counter
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -20,11 +20,80 @@ TEAL = "#087e79"
 INK = "#163247"
 MUTED = "#546979"
 PAPER = "#f3f6f7"
+RED = "#d62839"
 ALGORITHMS = ("GA", "WOA", "Hybrid")
+ALGO_LABEL = {"GA": "GA", "WOA": "WOA (pha WOA)", "Hybrid": "Hybrid GA-WOA"}
+ANIM_SECONDS = 10.0   
+REPORT_PRESET = {"pop": "100", "iters": "500", "pc": "0.9", "pm": "0.2",
+                 "cross": "ox", "ratio": "0.3", "seed": "42"}
+
+
+def tour_cost(dist, tour):
+    t = np.asarray(tour, dtype=int)
+    return float(dist[t, np.roll(t, -1)].sum())
+
+
+def nearest_neighbor_tour(dist, start=0):
+    n = len(dist)
+    seen = np.zeros(n, dtype=bool)
+    tour = [start]
+    seen[start] = True
+    for _ in range(n - 1):
+        row = np.array(dist[tour[-1]], dtype=float)
+        row[seen] = np.inf
+        k = int(np.argmin(row))
+        tour.append(k)
+        seen[k] = True
+    return np.array(tour, dtype=int)
+
+
+def rotate_to_start(tour, start=0):
+    tour = np.asarray(tour, dtype=int)
+    k = int(np.where(tour == start)[0][0])
+    return np.roll(tour, -k)
+
+
+def agv_estimate(distance, scale, speed, drain):
+    meters = distance * scale
+    return meters, meters / speed, meters / 100.0 * drain
+
+
+def fmt_time(seconds):
+    seconds = int(round(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours} h {minutes:02d} ph"
+    if minutes:
+        return f"{minutes} ph {secs:02d} s"
+    return f"{secs} s"
+
+
+def _shorter(reference, cost):
+    gain = 100.0 * (1.0 - cost / reference) if reference else 0.0
+    return f"ngắn hơn {gain:.1f}%" if gain >= 0 else f"dài hơn {-gain:.1f}%"
+
+
+def build_report(base_file, base_nn, cost, algo, scale, speed, drain):
+    def row(name, distance):
+        meters, seconds, battery = agv_estimate(distance, scale, speed, drain)
+        return f"{name:<22}{meters:>10,.0f} m{fmt_time(seconds):>13}{battery:>9.1f}%"
+
+    lines = [f"{'Phương án':<22}{'Quãng đường':>12}{'Thời gian':>13}{'Pin':>10}",
+             row("Thứ tự tệp", base_file), row("Láng giềng gần nhất", base_nn)]
+    if cost is None:
+        lines.append("Chưa chạy thuật toán: chọn thuật toán rồi bấm \"Chạy tối ưu\".")
+        return "\n".join(lines)
+    name = ALGO_LABEL.get(algo, algo)
+    lines.append(row(name, cost))
+    lines.append(f"{name}: {_shorter(base_file, cost)} so với thứ tự tệp, "
+                 f"{_shorter(base_nn, cost)} so với láng giềng gần nhất.")
+    if agv_estimate(cost, scale, speed, drain)[2] > 100.0:
+        lines.append("Lưu ý: pin dự kiến vượt 100%, robot cần sạc giữa đường.")
+    return "\n".join(lines)
 
 
 def load_tsp(path):
-    """Ưu tiên bộ đọc nhóm. Bản dự phòng hỗ trợ TSP đối xứng EUC_2D."""
     reader = getattr(tsplib_reader, "read_tsplib", None)
     if reader is not None:
         xy, dist = reader(path)
@@ -100,14 +169,18 @@ class WarehouseForm:
     def __init__(self, root):
         self.root = root
         root.title("Điều phối AGV")
-        root.geometry("1160x720")
-        root.minsize(880, 620)
+        root.geometry("1180x840")
+        root.minsize(940, 720)
         root.configure(bg=PAPER)
         self.queue = Queue()
         self.cancel = Event()
         self.busy = False
         self.poll_id = None
         self.values, self.fields = {}, {}
+        self.final_tour = None           
+        self.last_cost = self.last_algo = None
+        self.base_file = self.base_nn = None
+        self.anim = self.anim_id = None
         self.algorithm = tk.StringVar(value="GA")
         self.status = tk.StringVar(value="Sẵn sàng")
         self.dataset = tk.StringVar()
@@ -162,6 +235,8 @@ class WarehouseForm:
                       if key == "cross" else ttk.Entry(params, textvariable=var, width=9))
             widget.grid(row=row, column=1, padx=(8,0), sticky="ew")
             self.fields[key] = widget
+        self.preset_btn = ttk.Button(params, text="Cấu hình Bảng 3.4", command=self.preset)
+        self.preset_btn.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self.run_btn = ttk.Button(side, text="Chạy tối ưu", command=self.start, style="Run.TButton")
         self.run_btn.pack(fill="x", pady=(12, 4))
         self.stop_btn = ttk.Button(side, text="Dừng", command=self.stop)
@@ -174,6 +249,32 @@ class WarehouseForm:
         charts.pack(side="left", fill="both", expand=True)
         self.summary = tk.StringVar()
         ttk.Label(charts, textvariable=self.summary, style="Section.TLabel").pack(anchor="w", pady=(0,6))
+
+        strip = ttk.Frame(charts)
+        strip.pack(side="bottom", fill="x", pady=(8, 0))
+        agv = ttk.Frame(strip)
+        agv.pack(fill="x")
+        ttk.Label(agv, text="Thông số AGV", style="Section.TLabel").pack(side="left")
+        for key, label, default in (("scale", "1 đơn vị bản đồ = (m)", "1.0"),
+                                    ("speed", "Tốc độ (m/s)", "1.5"),
+                                    ("drain", "Pin (%/100 m)", "1.0")):
+            var = self.values[key] = tk.StringVar(value=default)
+            ttk.Label(agv, text=label).pack(side="left", padx=(12, 3))
+            entry = ttk.Entry(agv, textvariable=var, width=6)
+            entry.pack(side="left")
+            entry.bind("<Return>", lambda _e: self.refresh_report())
+            entry.bind("<FocusOut>", lambda _e: self.refresh_report())
+            self.fields[key] = entry
+        self.play_btn = ttk.Button(agv, text="▶ Phát lại", command=self.play)
+        self.play_btn.pack(side="right")
+        self.report = tk.StringVar()
+        tk.Label(strip, textvariable=self.report, justify="left", anchor="w", bg=PAPER,
+                 fg=INK, font=("Consolas", 9)).pack(fill="x", pady=(6, 0))
+        self.robot_status = tk.StringVar()
+        ttk.Label(strip, textvariable=self.robot_status).pack(anchor="w", pady=(4, 0))
+        self.battery = ttk.Progressbar(strip, maximum=100, value=100)
+        self.battery.pack(fill="x", pady=(2, 0))
+
         self.figure = Figure(figsize=(6, 5), dpi=100, layout="constrained")
         self.map_ax, self.cost_ax = self.figure.subplots(2, 1, gridspec_kw={"height_ratios":[1.45,1]})
         self.canvas = FigureCanvasTkAgg(self.figure, master=charts)
@@ -199,12 +300,18 @@ class WarehouseForm:
     def set_data(self, name, xy, dist):
         self.xy, self.dist = xy, dist
         self.dataset.set(f"{name}  ·  {len(xy)} trạm")
+        self.final_tour = None
+        self.last_cost = self.last_algo = None
+        self.base_file = tour_cost(dist, np.arange(len(xy)))
+        self.base_nn = tour_cost(dist, nearest_neighbor_tour(dist))
         self.reset_plots()
+        self.refresh_report()
         self.bar["value"] = 0
         self.status.set("Sẵn sàng")
         self.update_controls()
 
     def reset_plots(self):
+        self.stop_anim()
         self.xs, self.ys = [], []
         ax = self.map_ax
         ax.clear()
@@ -212,8 +319,14 @@ class WarehouseForm:
         ax.set_aspect("equal", adjustable="datalim")
         ax.scatter(*self.xy[1:].T, s=24, color=INK, zorder=3)
         ax.scatter(*self.xy[0], marker="s", s=68, color="#ca671f", zorder=4, label="Trạm xuất phát")
+        for i, (x, y) in enumerate(self.xy):
+            ax.annotate(str(i + 1), (x, y), textcoords="offset points", xytext=(4, 4),
+                        fontsize=7, color=MUTED, zorder=5)
         ax.legend(loc="upper right", fontsize=8)
         self.route_line, = ax.plot([], [], color=TEAL, lw=1.6)
+        self.trail_line, = ax.plot([], [], color=RED, lw=2.6, alpha=.9, zorder=6)
+        self.robot_dot, = ax.plot([], [], marker="o", ms=11, color=RED, mec="white", mew=1.5,
+                                  ls="none", zorder=7)
         self.ghost_lines = []
         for _ in range(6):
             line, = ax.plot([], [], color="#4a6fa5", alpha=0.14, lw=0.9, zorder=1)
@@ -227,17 +340,27 @@ class WarehouseForm:
             axes.grid(alpha=.16)
             axes.spines[["right","top"]].set_visible(False)
         self.summary.set("Quãng đường  —     ·     Vòng lặp  —")
+        self.robot_status.set("")
+        self.battery["value"] = 100
         self.canvas.draw_idle()
 
     def update_controls(self):
         algo = self.algorithm.get()
-        for w in [self.open_btn, self.demo_btn, self.run_btn, *self.radios]:
+        for w in [self.open_btn, self.demo_btn, self.run_btn, self.preset_btn, *self.radios]:
             w.configure(state="disabled" if self.busy else "normal")
         self.stop_btn.configure(state="normal" if self.busy and not self.cancel.is_set() else "disabled")
+        self.play_btn.configure(
+            state="normal" if (not self.busy and self.final_tour is not None) else "disabled")
         for key,w in self.fields.items():
             active = (not self.busy and (key != "ratio" or algo=="Hybrid")
                       and (key != "cross" or algo=="GA") and (key not in ("pc","pm") or algo!="WOA"))
             w.configure(state=("readonly" if key=="cross" else "normal") if active else "disabled")
+
+    def preset(self):
+        """Đặt các tham số của mô hình lai theo Bảng 3.4 để demo khớp số liệu báo cáo."""
+        for key, value in REPORT_PRESET.items():
+            self.values[key].set(value)
+        self.status.set("Đã đặt cấu hình Bảng 3.4: N = 100, Tmax = 500, pc = 0,9, pm = 0,2, ρ = 0,3")
 
     def start(self):
         if self.busy:
@@ -250,7 +373,10 @@ class WarehouseForm:
             return
         self.busy = True
         self.cancel.clear()
+        self.final_tour = None
+        self.last_cost = self.last_algo = None
         self.reset_plots()
+        self.refresh_report()
         self.bar.configure(value=0, maximum=int(vals["iters"]))
         self.update_controls()
         self.status.set("Đang chạy " + self.algorithm.get())
@@ -258,11 +384,9 @@ class WarehouseForm:
         self.poll_id = self.root.after(20, self.poll)
 
     def compute(self, solver, cfg, dist):
-        # Chỉ luồng giao diện được phép gọi Tk hoặc Matplotlib.
         last_cost = None
         def callback(i, tour, cost,sample_tours=None):
             nonlocal last_cost
-            # Nhường luồng định kỳ để TkAgg có thể vẽ khi GA chạy mã Python liên tục.
             if self.cancel.is_set() or (i % 10 == 0 and self.cancel.wait(.002)):
                 raise InterruptedError
             route = None
@@ -284,6 +408,67 @@ class WarehouseForm:
     def show_route(self, tour):
         closed = np.append(tour, tour[0])
         self.route_line.set_data(*self.xy[closed].T)
+
+    def agv_params(self):
+        """Đọc ba thông số AGV; giá trị không hợp lệ được thay bằng mặc định."""
+        def number(key, default):
+            try:
+                value = float(self.values[key].get().replace(",", "."))
+            except ValueError:
+                return default
+            return value if value > 0 else default
+        return number("scale", 1.0), number("speed", 1.5), number("drain", 1.0)
+
+    def refresh_report(self):
+        if self.base_file is None:
+            return
+        self.report.set(build_report(self.base_file, self.base_nn, self.last_cost,
+                                     self.last_algo, *self.agv_params()))
+
+    def stop_anim(self):
+        if self.anim_id is not None:
+            self.root.after_cancel(self.anim_id)
+        self.anim_id = self.anim = None
+
+    def play(self):
+        """Cho robot chạy dọc lộ trình tối ưu, bắt đầu và kết thúc ở trạm xuất phát."""
+        if self.busy or self.final_tour is None:
+            return
+        self.stop_anim()
+        pts = self.xy[np.append(self.final_tour, self.final_tour[0])]
+        seg = np.hypot(*np.diff(pts, axis=0).T)
+        cum = np.concatenate(([0.0], np.cumsum(seg)))
+        battery_used = agv_estimate(self.last_cost, *self.agv_params())[2]
+        self.anim = {"pts": pts, "seg": seg, "cum": cum, "t0": perf_counter(),
+                     "battery_used": battery_used}
+        self.tick()
+
+    def tick(self):
+        a = self.anim
+        if a is None:
+            return
+        frac = min(1.0, (perf_counter() - a["t0"]) / ANIM_SECONDS)
+        travelled = frac * a["cum"][-1]
+        i = int(np.searchsorted(a["cum"], travelled, side="right")) - 1
+        i = min(max(i, 0), len(a["seg"]) - 1)
+        length = a["seg"][i]
+        t = min((travelled - a["cum"][i]) / length, 1.0) if length > 0 else 1.0
+        pos = a["pts"][i] + t * (a["pts"][i + 1] - a["pts"][i])
+        self.trail_line.set_data(*np.vstack([a["pts"][:i + 1], pos]).T)
+        self.robot_dot.set_data([pos[0]], [pos[1]])
+        left = 100.0 - frac * a["battery_used"]
+        self.battery["value"] = max(left, 0.0)
+        if left <= 0:
+            note = "hết pin, cần sạc"
+        else:
+            note = f"pin còn {left:.1f}%"
+        if frac >= 1.0:
+            self.robot_status.set(f"Robot đã về trạm xuất phát · {note}")
+            self.anim_id = self.anim = None
+        else:
+            self.robot_status.set(f"Robot đã đi {100 * frac:.0f}% lộ trình · {note}")
+            self.anim_id = self.root.after(40, self.tick)
+        self.canvas.draw_idle()
 
     def poll(self):
         self.poll_id = None
@@ -323,6 +508,11 @@ class WarehouseForm:
                 first = 0 if len(self.ys)==int(self.bar["maximum"])+1 else 1
                 self.xs = list(range(first, first+len(self.ys)))
                 self.status.set(f"Hoàn tất · {result.runtime:.3f} s")
+                self.final_tour = rotate_to_start(result.best_tour)
+                self.last_cost = float(result.best_cost)
+                self.last_algo = self.algorithm.get()
+                self.refresh_report()
+                self.root.after(150, self.play)
             else:
                 self.status.set("Đã dừng" if kind=="stop" else f"Lỗi · {result}")
             self.busy = False
@@ -346,6 +536,7 @@ class WarehouseForm:
 
     def close(self):
         self.cancel.set()
+        self.stop_anim()
         if self.poll_id is not None:
             self.root.after_cancel(self.poll_id)
         self.root.destroy()
