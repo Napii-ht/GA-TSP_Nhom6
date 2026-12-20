@@ -1,15 +1,6 @@
-"""Điểm khởi chạy duy nhất của đồ án. Phụ trách: An Khang.
+"""Điểm khởi chạy duy nhất của đồ án. Phụ trách: An Khang."""
 
-    python main.py                                        # mở giao diện (gui.py)
-    python main.py --file data/eil51.tsp --algo hybrid    # chạy trên dòng lệnh
-    python main.py --demo 30 --algo hybrid                # dữ liệu ngẫu nhiên, 30 trạm
-
-Giao ước giữa các module:
-    tsplib_reader.read_tsplib(path) -> (coords [n x 2], dist [n x n])
-    <solver>.solve(dist, config=None, callback=None) -> đối tượng có
-        best_tour, best_cost, history, runtime
-    gui.run() -> mở cửa sổ giao diện
-"""
+   
 from __future__ import annotations
 
 import argparse
@@ -22,7 +13,6 @@ SOLVERS = {"ga": "ga_solver", "woa": "woa_solver", "hybrid": "hybrid_solver"}
 
 
 def load_function(module_name: str, function_name: str):
-    """Nạp hàm khi cần, để phần chưa viết xong không làm hỏng cả chương trình."""
     module = importlib.import_module(module_name)
     function = getattr(module, function_name, None)
     if function is None:
