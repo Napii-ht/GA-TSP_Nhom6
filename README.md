@@ -21,6 +21,7 @@ Yêu cầu Python 3.9 trở lên.
 
 Cấu trúc
 | File | Nội dung |
+|---|---|
 | main.py |	Điểm khởi chạy, chứa giao ước giữa các module |
 | ga_solver.py | Thuật toán di truyền |
 | woa_solver.py | Thuật toán cá voi rời rạc hóa |
