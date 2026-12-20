@@ -9,23 +9,25 @@ python main.py --demo 30 --algo hybrid
 Cách chạy
 
 Yêu cầu Python 3.9 trở lên.
-
-Mở giao diện:	python main.py
-Chạy trên file TSPLIB:	python main.py --file data/eil51.tsp --algo hybrid
-Chạy trên kho ngẫu nhiên:	python main.py --demo 30 --algo hybrid
-Kiểm thử:	python test_runner.py
-Benchmark lấy số liệu:	python test_runner.py --mode bench --runs 30
+| Mục đích | Lệnh |
+|---|---|
+| Mở giao diện | python main.py |
+| Chạy trên file TSPLIB |	python main.py --file data/eil51.tsp --algo hybrid |
+| Chạy trên kho ngẫu nhiên | python main.py --demo 30 --algo hybrid |
+| Kiểm thử | python test_runner.py |
+| Benchmark lấy số liệu | python test_runner.py --mode bench --runs 30 |
 
 --algo nhận ga, woa hoặc hybrid. Dữ liệu chuẩn nằm trong data/: eil51, berlin52, st70.
 
 Cấu trúc
-main.py:	Điểm khởi chạy, chứa giao ước giữa các module
-ga_solver.py:	Thuật toán di truyền
-woa_solver.py:	Thuật toán cá voi rời rạc hóa
-hybrid_solver.py:	Mô hình lai GA-WOA
-tsplib_reader.py:	Đọc file TSPLIB
-gui.py:	Giao diện
-test_runner.py:	Kiểm thử và benchmark
+| File | Nội dung |
+| main.py |	Điểm khởi chạy, chứa giao ước giữa các module |
+| ga_solver.py | Thuật toán di truyền |
+| woa_solver.py | Thuật toán cá voi rời rạc hóa |
+| hybrid_solver.py | Mô hình lai GA-WOA |
+| tsplib_reader.py | Đọc file TSPLIB |
+| gui.py | Giao diện |
+| test_runner.py | Kiểm thử và benchmark |
 
 | File | Phụ trách |
 |---|---|
