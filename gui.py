@@ -12,6 +12,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 import ga_solver
+import woa_solver
 import hybrid_solver
 import tsplib_reader
 
@@ -21,14 +22,19 @@ INK = "#163247"
 MUTED = "#546979"
 PAPER = "#f3f6f7"
 RED = "#d62839"
-ALGORITHMS = ("GA", "WOA", "Hybrid")
-ALGO_LABEL = {"GA": "GA", "WOA": "WOA (pha WOA)", "Hybrid": "Hybrid GA-WOA"}
-ANIM_SECONDS = 10.0   
+ALGORITHMS = ("GA", "WOA", "WOA (ρ=1)", "Hybrid")
+ALGO_LABEL = {
+    "GA": "GA",
+    "WOA": "WOA (woa_solver)",
+    "WOA (ρ=1)": "WOA (pha WOA, ρ=1)",
+    "Hybrid": "Hybrid GA-WOA",
+}
+ANIM_SECONDS = 10.0  
 REPORT_PRESET = {"pop": "100", "iters": "500", "pc": "0.9", "pm": "0.2",
                  "cross": "ox", "ratio": "0.3", "seed": "42"}
 
-
 def tour_cost(dist, tour):
+    """Độ dài chu trình khép kín theo ma trận khoảng cách."""
     t = np.asarray(tour, dtype=int)
     return float(dist[t, np.roll(t, -1)].sum())
 
@@ -149,15 +155,19 @@ def configure(algo, values):
         except ValueError as exc:
             raise ValueError(f"{label} cần một số thập phân từ 0 đến 1.") from exc
 
-    pc, pm = (.9, .1) if algo == "WOA" else (rate("pc", "Xác suất lai"),
-                                              rate("pm", "Xác suất đột biến"))
+    is_woa_only = algo in ("WOA", "WOA (ρ=1)")
+    pc, pm = (.9, .1) if is_woa_only else (rate("pc", "Xác suất lai"),
+                                           rate("pm", "Xác suất đột biến"))
     if not (0 <= pc <= 1 and 0 <= pm <= 1):
         raise ValueError("Xác suất lai và đột biến phải nằm trong [0, 1].")
     if algo == "GA":
         return ga_solver.solve, ga_solver.GAConfig(
             population_size=size, generations=rounds, seed=seed, crossover_rate=pc,
             mutation_rate=pm, crossover=values["cross"])
-    ratio = 1.0 if algo == "WOA" else rate("ratio", "Tỷ lệ vòng WOA")
+    if algo == "WOA":
+        return woa_solver.solve, woa_solver.WOAConfig(
+            pop_size=size, max_iter=rounds, seed=seed)
+    ratio = 1.0 if algo == "WOA (ρ=1)" else rate("ratio", "Tỷ lệ vòng WOA")
     if not 0 <= ratio <= 1:
         raise ValueError("Tỷ lệ vòng WOA phải nằm trong [0, 1].")
     return hybrid_solver.solve, hybrid_solver.HybridConfig(
@@ -216,10 +226,10 @@ class WarehouseForm:
         group = ttk.Frame(side)
         group.pack(anchor="w", pady=(4, 14))
         self.radios = []
-        for name in ALGORITHMS:
+        for idx, name in enumerate(ALGORITHMS):
             btn = ttk.Radiobutton(group, text=name, value=name, variable=self.algorithm,
                                   command=self.update_controls)
-            btn.pack(side="left")
+            btn.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, 14), pady=2)
             self.radios.append(btn)
         ttk.Label(side, text="Tham số", style="Section.TLabel").pack(anchor="w")
         params = ttk.Frame(side)
@@ -351,13 +361,14 @@ class WarehouseForm:
         self.stop_btn.configure(state="normal" if self.busy and not self.cancel.is_set() else "disabled")
         self.play_btn.configure(
             state="normal" if (not self.busy and self.final_tour is not None) else "disabled")
-        for key,w in self.fields.items():
-            active = (not self.busy and (key != "ratio" or algo=="Hybrid")
-                      and (key != "cross" or algo=="GA") and (key not in ("pc","pm") or algo!="WOA"))
-            w.configure(state=("readonly" if key=="cross" else "normal") if active else "disabled")
+        for key, w in self.fields.items():
+            active = (not self.busy
+                      and (key != "ratio" or algo == "Hybrid")
+                      and (key != "cross" or algo == "GA")
+                      and (key not in ("pc", "pm") or algo not in ("WOA", "WOA (ρ=1)")))
+            w.configure(state=("readonly" if key == "cross" else "normal") if active else "disabled")
 
     def preset(self):
-        """Đặt các tham số của mô hình lai theo Bảng 3.4 để demo khớp số liệu báo cáo."""
         for key, value in REPORT_PRESET.items():
             self.values[key].set(value)
         self.status.set("Đã đặt cấu hình Bảng 3.4: N = 100, Tmax = 500, pc = 0,9, pm = 0,2, ρ = 0,3")
@@ -410,7 +421,6 @@ class WarehouseForm:
         self.route_line.set_data(*self.xy[closed].T)
 
     def agv_params(self):
-        """Đọc ba thông số AGV; giá trị không hợp lệ được thay bằng mặc định."""
         def number(key, default):
             try:
                 value = float(self.values[key].get().replace(",", "."))
@@ -431,7 +441,6 @@ class WarehouseForm:
         self.anim_id = self.anim = None
 
     def play(self):
-        """Cho robot chạy dọc lộ trình tối ưu, bắt đầu và kết thúc ở trạm xuất phát."""
         if self.busy or self.final_tour is None:
             return
         self.stop_anim()
